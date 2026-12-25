@@ -12,7 +12,6 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import yt_dlp
 import requests
@@ -22,9 +21,31 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Snedle Downloader API", version="1.0.0")
 
-# Base URL - from env var, or auto-construct from SERVER_PORT
-server_port = int(os.environ.get("SERVER_PORT", 8000))
-BASE_URL = os.environ.get("BASE_URL") or f"http://localhost:{server_port}"
+# Will be set at runtime via input() or env vars
+BASE_URL = None
+SERVER_PORT = None
+
+
+def get_config():
+    """Get port and base URL from user input or env vars"""
+    global BASE_URL, SERVER_PORT
+
+    # Port input
+    port_input = input("Enter port number (default 8000): ").strip()
+    if port_input:
+        SERVER_PORT = int(port_input)
+    else:
+        env_port = os.environ.get("SERVER_PORT")
+        SERVER_PORT = int(env_port) if env_port else 8000
+
+    # Base URL input
+    default_url = f"http://localhost:{SERVER_PORT}"
+    base_url = input(f"Enter base URL (default {default_url}): ").strip()
+    if base_url:
+        BASE_URL = base_url
+    else:
+        env_base = os.environ.get("BASE_URL")
+        BASE_URL = env_base if env_base else default_url
 
 
 class ExtractRequest(BaseModel):
@@ -211,7 +232,6 @@ async def health():
 async def extract(req: ExtractRequest):
     """
     Extract video/audio info from any public social media link.
-    No API key required - public endpoint.
     """
     url = req.url.strip()
     if not url:
@@ -304,7 +324,6 @@ async def media_proxy(url: str, ref: Optional[str] = None):
     """
     Proxy media stream from upstream URL.
     Bypasses hotlink protection by sending proper headers.
-    No API key required - public endpoint.
     """
     if not url:
         raise HTTPException(status_code=400, detail="missing url parameter")
@@ -334,9 +353,19 @@ async def media_proxy(url: str, ref: Optional[str] = None):
 
 if __name__ == "__main__":
     import uvicorn
-    port = int(os.environ.get("SERVER_PORT", 8000))
-    if not os.environ.get("BASE_URL"):
-        BASE_URL = f"http://localhost:{port}"
+
+    # Interactive input for port and base URL
+    print("\n" + "=" * 50)
+    print("SNEDLE DOWNLOADER SETUP")
+    print("=" * 50)
+
+    port_input = input("Enter port number (default 8000): ").strip()
+    SERVER_PORT = int(port_input) if port_input else int(os.environ.get("SERVER_PORT", 8000))
+
+    default_url = f"http://localhost:{SERVER_PORT}"
+    base_url = input(f"Enter base URL (default {default_url}): ").strip()
+    BASE_URL = base_url if base_url else default_url
+
     print("\n" + "=" * 60)
     print("SNEDLE DOWNLOADER API - READY")
     print("=" * 60)
@@ -349,4 +378,5 @@ if __name__ == "__main__":
     print("=" * 60)
     print(f"Open {BASE_URL} in your browser to see the UI")
     print("=" * 60 + "\n")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+
+    uvicorn.run(app, host="0.0.0.0", port=SERVER_PORT)
