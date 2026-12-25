@@ -7,9 +7,12 @@ Uses rotating proxies to avoid IP blocking on YouTube/TikTok/Instagram
 
 import os
 import sys
+import time
 import random
 import secrets
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from typing import Optional
 from urllib.parse import quote
 
@@ -189,11 +192,46 @@ PROXY_LIST = [
 ]
 
 
+_proxy_refresh_lock = threading.Lock()
+_last_proxy_refresh = 0.0
+
+
+def refresh_proxies(force: bool = False):
+    """Refresh PROXY_LIST from ProxyScrape; keeps hardcoded list as fallback."""
+    global PROXY_LIST, _last_proxy_refresh
+    now = time.time()
+    if not force and now - _last_proxy_refresh < 600:
+        return
+    if not _proxy_refresh_lock.acquire(blocking=False):
+        return
+    try:
+        if not force and time.time() - _last_proxy_refresh < 600:
+            return
+        _last_proxy_refresh = time.time()
+        r = requests.get(
+            "https://api.proxyscrape.com/v4/free-proxy-list/get"
+            "?request=display_proxies&proxy_format=protocolipport&format=text&protocol=http",
+            timeout=10,
+        )
+        if r.status_code == 200:
+            fresh = []
+            for line in r.text.splitlines():
+                line = line.strip()
+                if line.startswith("http://") and ":" in line and line not in fresh:
+                    fresh.append(line)
+            if len(fresh) >= 10:
+                PROXY_LIST = fresh[:500]
+                logger.info(f"Loaded {len(PROXY_LIST)} fresh proxies")
+    except Exception as e:
+        logger.warning(f"proxy list refresh failed: {e}")
+    finally:
+        _proxy_refresh_lock.release()
+
+
 def get_random_proxy():
-    """Return a random proxy dict for requests."""
+    """Return a random proxy URL from the rotation list."""
     if PROXY_LIST:
-        proxy_url = random.choice(PROXY_LIST)
-        return {"http": proxy_url, "https": proxy_url}
+        return random.choice(PROXY_LIST)
     return None
 
 
@@ -368,6 +406,24 @@ async def health():
     return {"status": "ok", "service": "snedle-downloader"}
 
 
+def _extract_with_proxy(url: str, proxy: Optional[str]):
+    """Run yt-dlp extraction, optionally through a proxy."""
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "socket_timeout": 8,
+        "extractor_retries": 0,
+        "retries": 0,
+        "fragment_retries": 0,
+    }
+    if proxy:
+        ydl_opts["proxy"] = proxy
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        return ydl.extract_info(url, download=False)
+
+
 @app.post("/extract")
 async def extract(req: ExtractRequest):
     """
@@ -378,38 +434,30 @@ async def extract(req: ExtractRequest):
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
 
-    # Try up to 4 random proxies, then direct as last resort
-    candidates = []
-    seen = set()
-    while PROXY_LIST and len(candidates) < 4:
-        p = random.choice(PROXY_LIST)
-        if p not in seen:
-            seen.add(p)
-            candidates.append(p)
-    candidates.append(None)  # direct fallback
+    refresh_proxies()
+    # Race 5 random proxies + direct in parallel; first successful extraction wins
+    candidates = random.sample(PROXY_LIST, min(5, len(PROXY_LIST))) if PROXY_LIST else []
+    candidates.append(None)
 
     info = None
     used_proxy = None
     last_error = None
-    for proxy in candidates:
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "noplaylist": True,
-            "socket_timeout": 10,
-            "retries": 1,
-        }
-        if proxy:
-            ydl_opts["proxy"] = proxy
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-            used_proxy = proxy
-            break
-        except Exception as e:
-            last_error = e
-            logger.warning(f"Extract attempt failed via {proxy or 'direct'}: {e}")
+    executor = ThreadPoolExecutor(max_workers=len(candidates))
+    futures = {executor.submit(_extract_with_proxy, url, p): p for p in candidates}
+    try:
+        for fut in as_completed(futures, timeout=45):
+            proxy = futures[fut]
+            try:
+                info = fut.result()
+                used_proxy = proxy
+                break
+            except Exception as e:
+                last_error = e
+                logger.warning(f"Extract attempt failed via {proxy or 'direct'}: {e}")
+    except FuturesTimeoutError:
+        last_error = last_error or Exception("extraction timed out")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     if info is None:
         raise HTTPException(status_code=422, detail=str(last_error))
@@ -494,24 +542,21 @@ async def media_proxy(url: str, ref: Optional[str] = None, px: Optional[str] = N
     if ref:
         headers["Referer"] = ref
 
-    attempts = []
-    if px and px in PROXY_STORE:
-        attempts.append(PROXY_STORE[px] or None)
-    else:
-        seen = set()
-        while PROXY_LIST and len(attempts) < 3:
-            p = random.choice(PROXY_LIST)
-            if p not in seen:
-                seen.add(p)
-                attempts.append(p)
-        attempts.append(None)
+    refresh_proxies()
+    # Direct first (fastest); signed CDN links usually don't require the same IP.
+    # Then the extraction proxy, then random proxies as a last resort.
+    attempts = [None]
+    if px and px in PROXY_STORE and PROXY_STORE[px]:
+        attempts.append(PROXY_STORE[px])
+    if PROXY_LIST:
+        attempts.extend(random.sample(PROXY_LIST, min(3, len(PROXY_LIST))))
 
     resp = None
     last_error = None
     for proxy in attempts:
         proxies = {"http": proxy, "https": proxy} if proxy else None
         try:
-            r = requests.get(url, headers=headers, stream=True, timeout=(10, 60), proxies=proxies)
+            r = requests.get(url, headers=headers, stream=True, timeout=(6, 60), proxies=proxies)
             if r.status_code >= 400:
                 last_error = f"upstream HTTP {r.status_code}"
                 r.close()
@@ -564,5 +609,7 @@ if __name__ == "__main__":
     print("=" * 60)
     print(f"Open {BASE_URL} in your browser to see the UI")
     print("=" * 60 + "\n")
+
+    threading.Thread(target=refresh_proxies, kwargs={"force": True}, daemon=True).start()
 
     uvicorn.run(app, host="0.0.0.0", port=SERVER_PORT)
