@@ -56,7 +56,7 @@ def extract_platform(url: str) -> str:
         return "snapchat"
     if "threads.net" in url_lower:
         return "threads"
-    if "telegram" in url_lower:
+    if "telegram" in url_lower or "t.me" in url_lower:
         return "telegram"
     return "generic"
 
