@@ -26,8 +26,9 @@ app = FastAPI(title="Snedle Downloader API", version="1.0.0")
 # API Key - generated on startup if not provided via env var
 API_KEY = os.environ.get("API_KEY") or secrets.token_urlsafe(32)
 
-# Base URL - auto-detect or from env
-BASE_URL = os.environ.get("BASE_URL") or "http://localhost:8000"
+# Base URL - from env var, or auto-construct from SERVER_PORT
+server_port = int(os.environ.get("SERVER_PORT", 8000))
+BASE_URL = os.environ.get("BASE_URL") or f"http://localhost:{server_port}"
 
 
 class ExtractRequest(BaseModel):
@@ -417,12 +418,20 @@ async def media_proxy(url: str, ref: Optional[str] = None, x_api_key: Optional[s
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("SERVER_PORT", 8000))
+    # Rebuild BASE_URL with actual port if not set via env
+    if not os.environ.get("BASE_URL"):
+        BASE_URL = f"http://localhost:{port}"
     print("\n" + "=" * 60)
     print("SNEDLE DOWNLOADER API - READY")
     print("=" * 60)
-    print(f"Base URL: http://localhost:{port}")
+    print(f"Base URL: {BASE_URL}")
     print(f"API Key:  {API_KEY}")
     print("=" * 60)
-    print("Open http://localhost:{port} in your browser to see the UI".format(port=port))
+    print("Endpoints:")
+    print(f"  GET  {BASE_URL}/health")
+    print(f"  POST {BASE_URL}/extract  (Header: X-API-Key: {API_KEY})")
+    print(f"  GET  {BASE_URL}/api/media?url=<encoded_url>  (Header: X-API-Key: {API_KEY})")
+    print("=" * 60)
+    print(f"Open {BASE_URL} in your browser to see the UI")
     print("=" * 60 + "\n")
     uvicorn.run(app, host="0.0.0.0", port=port)
