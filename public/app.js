@@ -106,15 +106,9 @@ function showWarning(msg) {
 
 function downloadMedia() {
   const ref = window.location.origin
-
-  if (currentDirectUrl) {
-    // Direct video URL from extractor service
-    window.open(currentDirectUrl, '_blank')
-  } else {
-    // Fallback: proxy the original page URL
-    const proxyUrl = '/api/media?url=' + encodeURIComponent(currentMediaUrl) + '&ref=' + encodeURIComponent(ref)
-    window.open(proxyUrl, '_blank')
-  }
+  const targetUrl = currentDirectUrl || currentMediaUrl
+  const proxyUrl = '/api/media?url=' + encodeURIComponent(targetUrl) + '&ref=' + encodeURIComponent(ref)
+  window.open(proxyUrl, '_blank')
 }
 
 resolveBtn.addEventListener('click', resolveLink)
