@@ -4,14 +4,31 @@ Serves: Frontend + Video Extraction (yt-dlp) + Media Proxy
 """
 
 import os
+import sys
+import subprocess
 import logging
 from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-import yt_dlp
 import requests
+
+
+def ensure_ytdlp():
+    """Install yt-dlp at runtime if not available on the server's PyPI mirror."""
+    try:
+        import yt_dlp
+        return yt_dlp
+    except ImportError:
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "yt-dlp", "--quiet"]
+        )
+        import yt_dlp
+        return yt_dlp
+
+
+yt_dlp = ensure_ytdlp()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
