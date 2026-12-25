@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 )
 
 type extractRequest struct {
@@ -38,10 +39,20 @@ func getExtractorURL() string {
 	if u := os.Getenv("EXTRACTOR_URL"); u != "" {
 		return u
 	}
-	return "http://localhost:8000"
+	return ""
 }
 
 func Handler(w http.ResponseWriter, r *http.Request) {
+	// CORS for frontend
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -53,16 +64,38 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.URL == "" {
+	inputURL := strings.TrimSpace(req.URL)
+	if inputURL == "" {
 		http.Error(w, "url is required", http.StatusBadRequest)
 		return
 	}
 
-	// Call the Python yt-dlp extraction service
-	extractorURL := getExtractorURL() + "/extract"
-	body, _ := json.Marshal(map[string]string{"url": req.URL})
+	u, err := url.Parse(inputURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		http.Error(w, "invalid url", http.StatusBadRequest)
+		return
+	}
 
-	resp, err := http.Post(extractorURL, "application/json", bytes.NewReader(body))
+	extractorURL := getExtractorURL()
+	if extractorURL == "" {
+		// No extractor configured - return platform detection only
+		resp := extractResponse{
+			Platform: detectPlatform(inputURL),
+			Title:    "Video",
+			ProxyURL: "/api/media?url=" + url.QueryEscape(inputURL),
+			Formats:  []formatInfo{},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	// Call the Python yt-dlp extraction service
+	body, _ := json.Marshal(map[string]string{"url": inputURL})
+	extractorEndpoint := extractorURL + "/extract"
+
+	resp, err := http.Post(extractorEndpoint, "application/json", bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, fmt.Sprintf("extractor service unreachable: %v", err), http.StatusBadGateway)
 		return
@@ -81,12 +114,47 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build proxy URL for direct download
-	result.ProxyURL = "/api/media?url=" + url.QueryEscape(req.URL)
+	result.ProxyURL = "/api/media?url=" + url.QueryEscape(inputURL)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(result)
+}
+
+func detectPlatform(u string) string {
+	l := strings.ToLower(u)
+	switch {
+	case strings.Contains(l, "youtube.com") || strings.Contains(l, "youtu.be"):
+		return "youtube"
+	case strings.Contains(l, "tiktok.com") || strings.Contains(l, "vm.tiktok.com"):
+		return "tiktok"
+	case strings.Contains(l, "instagram.com"):
+		return "instagram"
+	case strings.Contains(l, "facebook.com") || strings.Contains(l, "fb.watch"):
+		return "facebook"
+	case strings.Contains(l, "twitter.com") || strings.Contains(l, "x.com"):
+		return "twitter"
+	case strings.Contains(l, "vimeo.com"):
+		return "vimeo"
+	case strings.Contains(l, "dailymotion.com"):
+		return "dailymotion"
+	case strings.Contains(l, "pinterest.com"):
+		return "pinterest"
+	case strings.Contains(l, "reddit.com"):
+		return "reddit"
+	case strings.Contains(l, "twitch.tv"):
+		return "twitch"
+	case strings.Contains(l, "linkedin.com"):
+		return "linkedin"
+	case strings.Contains(l, "snapchat.com"):
+		return "snapchat"
+	case strings.Contains(l, "threads.net"):
+		return "threads"
+	case strings.Contains(l, "telegram") || strings.Contains(l, "t.me"):
+		return "telegram"
+	default:
+		return "generic"
+	}
 }
 
 func main() {

@@ -77,6 +77,11 @@ async function resolveLink() {
       thumbEl.style.display = 'none'
     }
 
+    // If no direct URL (no extractor configured), warn user
+    if (!currentDirectUrl) {
+      showWarning('Direct video URL not available. Configure EXTRACTOR_URL for full download support.')
+    }
+
     resultEl.classList.remove('hidden')
   } catch (err) {
     showError(err.message || 'Could not extract this link. Make sure it is a public video link.')
@@ -86,11 +91,24 @@ async function resolveLink() {
   }
 }
 
+function showWarning(msg) {
+  const existing = document.getElementById('warning')
+  if (existing) existing.remove()
+  const div = document.createElement('div')
+  div.id = 'warning'
+  div.className = 'error'
+  div.style.background = 'rgba(255, 193, 7, 0.1)'
+  div.style.borderColor = 'rgba(255, 193, 7, 0.3)'
+  div.style.color = '#ffa000'
+  div.textContent = msg
+  resultEl.insertBefore(div, resultEl.firstChild)
+}
+
 function downloadMedia() {
   const ref = window.location.origin
 
   if (currentDirectUrl) {
-    // Direct video URL from yt-dlp
+    // Direct video URL from extractor service
     window.open(currentDirectUrl, '_blank')
   } else {
     // Fallback: proxy the original page URL
