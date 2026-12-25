@@ -1,0 +1,98 @@
+const urlInput = document.getElementById('urlInput')
+const resolveBtn = document.getElementById('resolveBtn')
+const errorEl = document.getElementById('error')
+const resultEl = document.getElementById('result')
+const titleEl = document.getElementById('title')
+const platformEl = document.getElementById('platform')
+const formatsEl = document.getElementById('formats')
+const thumbEl = document.getElementById('thumb')
+const downloadVideoBtn = document.getElementById('downloadVideo')
+const downloadAudioBtn = document.getElementById('downloadAudio')
+
+let currentMediaUrl = ''
+let currentPlatform = ''
+
+function showError(msg) {
+  errorEl.textContent = msg
+  errorEl.classList.remove('hidden')
+  resultEl.classList.add('hidden')
+}
+
+function hideError() {
+  errorEl.classList.add('hidden')
+}
+
+async function resolveLink() {
+  const url = urlInput.value.trim()
+  if (!url) {
+    showError('Please paste a link')
+    return
+  }
+
+  hideError()
+  resultEl.classList.add('hidden')
+  resolveBtn.disabled = true
+  resolveBtn.textContent = 'Resolving...'
+
+  try {
+    const res = await fetch('/api/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    })
+
+    if (!res.ok) {
+      throw new Error('Failed to resolve link')
+    }
+
+    const data = await res.json()
+    currentMediaUrl = data.mediaUrl
+    currentPlatform = data.platform
+
+    titleEl.textContent = data.title || 'Media'
+    platformEl.textContent = data.platform || 'Unknown'
+
+    // Show available formats
+    formatsEl.innerHTML = ''
+    ;(data.formats || ['video', 'audio']).forEach((f) => {
+      const chip = document.createElement('span')
+      chip.className = 'format-chip'
+      chip.textContent = f.charAt(0).toUpperCase() + f.slice(1)
+      formatsEl.appendChild(chip)
+    })
+
+    // Show thumbnail if available
+    if (data.thumbnail) {
+      thumbEl.src = data.thumbnail
+      thumbEl.style.display = 'block'
+    } else {
+      thumbEl.style.display = 'none'
+    }
+
+    resultEl.classList.remove('hidden')
+  } catch (err) {
+    showError('Could not resolve this link. Make sure it is a public video link.')
+  } finally {
+    resolveBtn.disabled = false
+    resolveBtn.textContent = 'Get Media'
+  }
+}
+
+function downloadMedia(kind) {
+  if (!currentMediaUrl) return
+
+  const ref = window.location.origin
+  const proxyUrl = '/api/media?url=' + encodeURIComponent(currentMediaUrl) + '&ref=' + encodeURIComponent(ref)
+
+  // Open in new tab so browser handles download/streaming
+  window.open(proxyUrl, '_blank')
+}
+
+resolveBtn.addEventListener('click', resolveLink)
+
+urlInput.addEventListener('keypress', (e) => {
+  if (e.key === 'Enter') resolveLink()
+})
+
+downloadVideoBtn.addEventListener('click', () => downloadMedia('video'))
+downloadAudioBtn.addEventListener('click', () => downloadMedia('audio'))
