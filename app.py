@@ -6,12 +6,11 @@ Returns direct download URLs via a media proxy
 
 import os
 import sys
-import secrets
 import logging
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Header, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -22,9 +21,6 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Snedle Downloader API", version="1.0.0")
-
-# API Key - generated on startup if not provided via env var
-API_KEY = os.environ.get("API_KEY") or secrets.token_urlsafe(32)
 
 # Base URL - from env var, or auto-construct from SERVER_PORT
 server_port = int(os.environ.get("SERVER_PORT", 8000))
@@ -79,14 +75,9 @@ def extract_platform(url: str) -> str:
     return "generic"
 
 
-def verify_api_key(x_api_key: Optional[str] = Header(None)):
-    if x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid or missing API key")
-
-
 @app.get("/", response_class=HTMLResponse)
-async def home(request: Request):
-    """Main UI page with API key and documentation."""
+async def home():
+    """Main UI page with API documentation."""
     html = f"""
 <!DOCTYPE html>
 <html lang="en">
@@ -120,47 +111,6 @@ async def home(request: Request):
             margin-bottom: 30px;
             font-size: 16px;
         }}
-        .api-key-box {{
-            background: #f8f9fa;
-            border: 2px solid #667eea;
-            border-radius: 8px;
-            padding: 20px;
-            margin-bottom: 30px;
-        }}
-        .api-key-box label {{
-            font-weight: 600;
-            color: #333;
-            margin-bottom: 8px;
-            display: block;
-            font-size: 14px;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }}
-        .api-key-value {{
-            font-family: monospace;
-            font-size: 16px;
-            color: #667eea;
-            background: #fff;
-            border: 1px solid #ddd;
-            border-radius: 6px;
-            padding: 12px;
-            width: 100%;
-            word-break: break-all;
-        }}
-        .copy-btn {{
-            background: #667eea;
-            color: white;
-            border: none;
-            padding: 10px 20px;
-            border-radius: 6px;
-            font-size: 14px;
-            cursor: pointer;
-            margin-top: 10px;
-            transition: background 0.2s;
-        }}
-        .copy-btn:hover {{
-            background: #5568d3;
-        }}
         .section {{
             margin-bottom: 30px;
             border-bottom: 1px solid #eee;
@@ -171,9 +121,8 @@ async def home(request: Request):
         }}
         .section h2 {{
             font-size: 18px;
-            color: #333;
-            margin-bottom: 15px;
             color: #667eea;
+            margin-bottom: 15px;
         }}
         .endpoint {{
             background: #f8f9fa;
@@ -204,7 +153,6 @@ async def home(request: Request):
             font-size: 13px;
             overflow-x: auto;
         }}
-        .highlight {{ color: #667eea; }}
     </style>
 </head>
 <body>
@@ -212,15 +160,9 @@ async def home(request: Request):
         <h1>🎬 Snedle Downloader API</h1>
         <p class="subtitle">Extract and download videos from any social media platform</p>
 
-        <div class="api-key-box">
-            <label>🔑 Your API Key</label>
-            <div class="api-key-value" id="apiKey">{API_KEY}</div>
-            <button class="copy-btn" onclick="copyApiKey()">Copy API Key</button>
-        </div>
-
         <div class="section">
             <h2>📍 Base URL</h2>
-            <div class="api-key-value">{BASE_URL}</div>
+            <div style="font-family: monospace; font-size: 16px; color: #667eea; background: #f8f9fa; padding: 10px; border-radius: 6px;">{BASE_URL}</div>
         </div>
 
         <div class="section">
@@ -232,16 +174,14 @@ async def home(request: Request):
                 <p style="margin-top: 8px; font-size: 13px; color: #666;">Extract video info from any public link</p>
                 <div class="example-box">curl -X POST {{BASE_URL}}/extract \\
   -H "Content-Type: application/json" \\
-  -H "X-API-Key: {{API_KEY}}" \\
   -d '{{"url": "https://youtu.be/xxxxxx"}}'</div>
             </div>
 
             <div class="endpoint">
                 <span class="method get">GET</span>
                 <span class="url">{BASE_URL}/api/media?url={{encoded_url}}</span>
-                <p style="margin-top: 8px; font-size: 13px; color: #666;">Stream/download media through proxy (bypasses 403)</p>
-                <div class="example-box">curl -o video.mp4 "{{BASE_URL}}/api/media?url={{encoded_url}}" \\
-  -H "X-API-Key: {{API_KEY}}"</div>
+                <p style="margin-top: 8px; font-size: 13px; color: #666;">Stream/download media through proxy</p>
+                <div class="example-box">curl -o video.mp4 "{{BASE_URL}}/api/media?url={{encoded_url}}"</div>
             </div>
 
             <div class="endpoint">
@@ -252,29 +192,10 @@ async def home(request: Request):
         </div>
 
         <div class="section">
-            <h2>📋 How to Use</h2>
-            <ol style="color: #555; line-height: 1.8; margin-left: 20px;">
-                <li>Copy your API Key above</li>
-                <li>Send a POST request to <code>/extract</code> with your video URL and API key</li>
-                <li>Get the <code>download_url</code> from the response</li>
-                <li>Call <code>/api/media</code> with that URL and your API key to download the file</li>
-            </ol>
-        </div>
-
-        <div class="section">
             <h2>🎯 Supported Platforms</h2>
             <p style="color: #555; font-size: 14px;">YouTube, TikTok, Instagram, Facebook, Twitter/X, Vimeo, Dailymotion, Pinterest, Reddit, Twitch, LinkedIn, Snapchat, Threads, Telegram</p>
         </div>
     </div>
-
-    <script>
-        function copyApiKey() {{
-            const apiKey = document.getElementById('apiKey').textContent;
-            navigator.clipboard.writeText(apiKey).then(() => {{
-                alert('API Key copied to clipboard!');
-            }});
-        }}
-    </script>
 </body>
 </html>
     """
@@ -287,13 +208,11 @@ async def health():
 
 
 @app.post("/extract")
-async def extract(req: ExtractRequest, x_api_key: Optional[str] = Header(None)):
+async def extract(req: ExtractRequest):
     """
     Extract video/audio info from any public social media link.
-    Requires API key in X-API-Key header.
+    No API key required - public endpoint.
     """
-    verify_api_key(x_api_key)
-
     url = req.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
@@ -381,14 +300,12 @@ async def extract(req: ExtractRequest, x_api_key: Optional[str] = Header(None)):
 
 
 @app.get("/api/media")
-async def media_proxy(url: str, ref: Optional[str] = None, x_api_key: Optional[str] = Header(None)):
+async def media_proxy(url: str, ref: Optional[str] = None):
     """
     Proxy media stream from upstream URL.
     Bypasses hotlink protection by sending proper headers.
-    Requires API key in X-API-Key header.
+    No API key required - public endpoint.
     """
-    verify_api_key(x_api_key)
-
     if not url:
         raise HTTPException(status_code=400, detail="missing url parameter")
 
@@ -418,19 +335,17 @@ async def media_proxy(url: str, ref: Optional[str] = None, x_api_key: Optional[s
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("SERVER_PORT", 8000))
-    # Rebuild BASE_URL with actual port if not set via env
     if not os.environ.get("BASE_URL"):
         BASE_URL = f"http://localhost:{port}"
     print("\n" + "=" * 60)
     print("SNEDLE DOWNLOADER API - READY")
     print("=" * 60)
     print(f"Base URL: {BASE_URL}")
-    print(f"API Key:  {API_KEY}")
     print("=" * 60)
     print("Endpoints:")
     print(f"  GET  {BASE_URL}/health")
-    print(f"  POST {BASE_URL}/extract  (Header: X-API-Key: {API_KEY})")
-    print(f"  GET  {BASE_URL}/api/media?url=<encoded_url>  (Header: X-API-Key: {API_KEY})")
+    print(f"  POST {BASE_URL}/extract")
+    print(f"  GET  {BASE_URL}/api/media?url=<encoded_url>")
     print("=" * 60)
     print(f"Open {BASE_URL} in your browser to see the UI")
     print("=" * 60 + "\n")
