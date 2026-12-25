@@ -9,8 +9,10 @@ const thumbEl = document.getElementById('thumb')
 const downloadVideoBtn = document.getElementById('downloadVideo')
 const downloadAudioBtn = document.getElementById('downloadAudio')
 
+let currentDirectUrl = ''
 let currentMediaUrl = ''
 let currentPlatform = ''
+let currentTitle = ''
 
 function showError(msg) {
   errorEl.textContent = msg
@@ -32,7 +34,9 @@ async function resolveLink() {
   hideError()
   resultEl.classList.add('hidden')
   resolveBtn.disabled = true
-  resolveBtn.textContent = 'Resolving...'
+  resolveBtn.textContent = 'Extracting...'
+
+  currentMediaUrl = url
 
   try {
     const res = await fetch('/api/download', {
@@ -42,26 +46,30 @@ async function resolveLink() {
     })
 
     if (!res.ok) {
-      throw new Error('Failed to resolve link')
+      const errText = await res.text()
+      throw new Error(errText || 'Failed to extract video')
     }
 
     const data = await res.json()
-    currentMediaUrl = data.mediaUrl
-    currentPlatform = data.platform
+    currentDirectUrl = data.direct_url || ''
+    currentPlatform = data.platform || 'unknown'
+    currentTitle = data.title || 'Video'
 
-    titleEl.textContent = data.title || 'Media'
-    platformEl.textContent = data.platform || 'Unknown'
+    titleEl.textContent = currentTitle
+    platformEl.textContent = currentPlatform.toUpperCase()
 
-    // Show available formats
+    // Show formats
     formatsEl.innerHTML = ''
-    ;(data.formats || ['video', 'audio']).forEach((f) => {
+    ;(data.formats || []).forEach((f) => {
       const chip = document.createElement('span')
       chip.className = 'format-chip'
-      chip.textContent = f.charAt(0).toUpperCase() + f.slice(1)
+      let label = f.ext || 'file'
+      if (f.quality) label += ' · ' + f.quality
+      chip.textContent = label
       formatsEl.appendChild(chip)
     })
 
-    // Show thumbnail if available
+    // Show thumbnail
     if (data.thumbnail) {
       thumbEl.src = data.thumbnail
       thumbEl.style.display = 'block'
@@ -71,21 +79,24 @@ async function resolveLink() {
 
     resultEl.classList.remove('hidden')
   } catch (err) {
-    showError('Could not resolve this link. Make sure it is a public video link.')
+    showError(err.message || 'Could not extract this link. Make sure it is a public video link.')
   } finally {
     resolveBtn.disabled = false
-    resolveBtn.textContent = 'Get Media'
+    resolveBtn.textContent = 'Extract Video'
   }
 }
 
-function downloadMedia(kind) {
-  if (!currentMediaUrl) return
-
+function downloadMedia() {
   const ref = window.location.origin
-  const proxyUrl = '/api/media?url=' + encodeURIComponent(currentMediaUrl) + '&ref=' + encodeURIComponent(ref)
 
-  // Open in new tab so browser handles download/streaming
-  window.open(proxyUrl, '_blank')
+  if (currentDirectUrl) {
+    // Direct video URL from yt-dlp
+    window.open(currentDirectUrl, '_blank')
+  } else {
+    // Fallback: proxy the original page URL
+    const proxyUrl = '/api/media?url=' + encodeURIComponent(currentMediaUrl) + '&ref=' + encodeURIComponent(ref)
+    window.open(proxyUrl, '_blank')
+  }
 }
 
 resolveBtn.addEventListener('click', resolveLink)
@@ -94,5 +105,5 @@ urlInput.addEventListener('keypress', (e) => {
   if (e.key === 'Enter') resolveLink()
 })
 
-downloadVideoBtn.addEventListener('click', () => downloadMedia('video'))
-downloadAudioBtn.addEventListener('click', () => downloadMedia('audio'))
+downloadVideoBtn.addEventListener('click', downloadMedia)
+downloadAudioBtn.addEventListener('click', downloadMedia)

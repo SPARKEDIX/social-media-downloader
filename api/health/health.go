@@ -14,3 +14,8 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		"version": "1.0.0",
 	})
 }
+
+func main() {
+	http.HandleFunc("/api/health", Handler)
+	http.ListenAndServe(":8080", nil)
+}

@@ -3,6 +3,11 @@
 /*.test
 /*.prof
 
+# Python
+__pycache__/
+*.pyc
+downloader-service/__pycache__/
+
 # dependencies
 /node_modules
 /.pnp
