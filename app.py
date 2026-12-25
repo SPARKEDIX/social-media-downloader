@@ -8,6 +8,7 @@ Uses rotating proxies to avoid IP blocking on YouTube/TikTok/Instagram
 import os
 import sys
 import random
+import secrets
 import logging
 from typing import Optional
 from urllib.parse import quote
@@ -26,6 +27,35 @@ app = FastAPI(title="Snedle Downloader API", version="1.0.0")
 # Will be set at runtime via input() or env vars
 BASE_URL = None
 SERVER_PORT = None
+
+
+class ExtractRequest(BaseModel):
+    url: str
+
+
+class ExtractResponse(BaseModel):
+    platform: str
+    title: str
+    thumbnail: Optional[str] = None
+    duration: Optional[str] = None
+    formats: list = []
+    direct_url: Optional[str] = None
+    download_url: Optional[str] = None
+
+
+# Maps short token -> proxy URL used during extraction.
+# YouTube/TikTok direct media URLs are tied to the IP that extracted them,
+# so /api/media must reuse the exact same proxy for those.
+PROXY_STORE = {}
+MAX_STORED_PROXIES = 500
+
+
+def store_proxy(proxy: Optional[str]) -> str:
+    token = secrets.token_urlsafe(8)
+    if len(PROXY_STORE) >= MAX_STORED_PROXIES:
+        PROXY_STORE.pop(next(iter(PROXY_STORE)))
+    PROXY_STORE[token] = proxy or ""
+    return token
 
 # -------------------------------------------------------------------------
 # Proxy rotation list - fetched from ProxyScrape (free public proxies)
@@ -348,25 +378,41 @@ async def extract(req: ExtractRequest):
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
 
-    proxy = get_random_proxy()
-    proxy_config = {"http": proxy, "https": proxy} if proxy else None
+    # Try up to 4 random proxies, then direct as last resort
+    candidates = []
+    seen = set()
+    while PROXY_LIST and len(candidates) < 4:
+        p = random.choice(PROXY_LIST)
+        if p not in seen:
+            seen.add(p)
+            candidates.append(p)
+    candidates.append(None)  # direct fallback
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "noplaylist": True,
-        "proxy": proxy if proxy else None,
-    }
+    info = None
+    used_proxy = None
+    last_error = None
+    for proxy in candidates:
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "noplaylist": True,
+            "socket_timeout": 10,
+            "retries": 1,
+        }
+        if proxy:
+            ydl_opts["proxy"] = proxy
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            used_proxy = proxy
+            break
+        except Exception as e:
+            last_error = e
+            logger.warning(f"Extract attempt failed via {proxy or 'direct'}: {e}")
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except yt_dlp.utils.DownloadError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    except Exception as e:
-        logger.error(f"Unexpected error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    if info is None:
+        raise HTTPException(status_code=422, detail=str(last_error))
 
     platform = extract_platform(url)
     formats = []
@@ -415,7 +461,8 @@ async def extract(req: ExtractRequest):
     if direct_url:
         encoded_url = quote(direct_url, safe="")
         encoded_ref = quote(BASE_URL, safe="")
-        proxy_url = f"/api/media?url={encoded_url}&ref={encoded_ref}"
+        token = store_proxy(used_proxy)
+        proxy_url = f"/api/media?url={encoded_url}&ref={encoded_ref}&px={token}"
     else:
         proxy_url = None
 
@@ -431,17 +478,14 @@ async def extract(req: ExtractRequest):
 
 
 @app.get("/api/media")
-async def media_proxy(url: str, ref: Optional[str] = None):
+async def media_proxy(url: str, ref: Optional[str] = None, px: Optional[str] = None):
     """
     Proxy media stream from upstream URL.
     Bypasses hotlink protection by sending proper headers.
-    Uses rotating proxy to avoid IP blocking.
+    Reuses the proxy that extracted the link (or picks a random one).
     """
     if not url:
         raise HTTPException(status_code=400, detail="missing url parameter")
-
-    proxy = get_random_proxy()
-    proxy_dict = {"http": proxy, "https": proxy} if proxy else None
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -450,20 +494,47 @@ async def media_proxy(url: str, ref: Optional[str] = None):
     if ref:
         headers["Referer"] = ref
 
-    try:
-        resp = requests.get(url, headers=headers, stream=True, timeout=60, proxies=proxy_dict)
-        return StreamingResponse(
-            resp.iter_content(chunk_size=8192),
-            media_type=resp.headers.get("Content-Type", "application/octet-stream"),
-            headers={
-                "Content-Disposition": resp.headers.get("Content-Disposition", "inline"),
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Headers": "Range",
-            },
-        )
-    except Exception as e:
-        logger.error(f"media proxy error: {e}")
+    attempts = []
+    if px and px in PROXY_STORE:
+        attempts.append(PROXY_STORE[px] or None)
+    else:
+        seen = set()
+        while PROXY_LIST and len(attempts) < 3:
+            p = random.choice(PROXY_LIST)
+            if p not in seen:
+                seen.add(p)
+                attempts.append(p)
+        attempts.append(None)
+
+    resp = None
+    last_error = None
+    for proxy in attempts:
+        proxies = {"http": proxy, "https": proxy} if proxy else None
+        try:
+            r = requests.get(url, headers=headers, stream=True, timeout=(10, 60), proxies=proxies)
+            if r.status_code >= 400:
+                last_error = f"upstream HTTP {r.status_code}"
+                r.close()
+                continue
+            resp = r
+            break
+        except Exception as e:
+            last_error = str(e)
+            logger.warning(f"media fetch failed via {proxy or 'direct'}: {e}")
+
+    if resp is None:
+        logger.error(f"media proxy error: {last_error}")
         raise HTTPException(status_code=502, detail="upstream fetch failed")
+
+    return StreamingResponse(
+        resp.iter_content(chunk_size=8192),
+        media_type=resp.headers.get("Content-Type", "application/octet-stream"),
+        headers={
+            "Content-Disposition": resp.headers.get("Content-Disposition", "inline"),
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Range",
+        },
+    )
 
 
 if __name__ == "__main__":
