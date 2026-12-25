@@ -7,11 +7,7 @@ Uses rotating proxies to avoid IP blocking on YouTube/TikTok/Instagram
 
 import os
 import sys
-import time
-import random
-import secrets
 import logging
-import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from typing import Optional
 from urllib.parse import quote
@@ -21,6 +17,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 import yt_dlp
 import requests
+
+from proxy_manager import proxy_manager
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -46,193 +44,8 @@ class ExtractResponse(BaseModel):
     download_url: Optional[str] = None
 
 
-# Maps short token -> proxy URL used during extraction.
-# YouTube/TikTok direct media URLs are tied to the IP that extracted them,
-# so /api/media must reuse the exact same proxy for those.
-PROXY_STORE = {}
-MAX_STORED_PROXIES = 500
-
-
-def store_proxy(proxy: Optional[str]) -> str:
-    token = secrets.token_urlsafe(8)
-    if len(PROXY_STORE) >= MAX_STORED_PROXIES:
-        PROXY_STORE.pop(next(iter(PROXY_STORE)))
-    PROXY_STORE[token] = proxy or ""
-    return token
-
-# -------------------------------------------------------------------------
-# Proxy rotation list - fetched from ProxyScrape (free public proxies)
-# These are rotated on every request to avoid IP blocking by YouTube/TikTok/etc.
-# -------------------------------------------------------------------------
-PROXY_LIST = [
-    "http://38.103.250.204:8080",
-    "http://45.195.105.20:8080",
-    "http://167.99.3.26:6422",
-    "http://203.19.38.114:1080",
-    "http://80.87.193.111:12345",
-    "http://42.114.227.241:3128",
-    "http://161.22.33.195:999",
-    "http://49.48.105.117:8080",
-    "http://103.139.212.87:7890",
-    "http://167.99.3.26:6205",
-    "http://103.155.199.101:8080",
-    "http://125.25.167.202:80",
-    "http://85.117.62.70:8080",
-    "http://203.190.113.88:8079",
-    "http://119.159.233.2:8080",
-    "http://49.48.88.132:8080",
-    "http://161.246.52.57:3128",
-    "http://196.251.210.99:8081",
-    "http://113.53.29.144:80",
-    "http://103.213.131.185:8080",
-    "http://113.53.29.159:80",
-    "http://113.192.30.27:7777",
-    "http://182.52.113.71:80",
-    "http://159.65.230.46:8888",
-    "http://103.161.130.167:8080",
-    "http://45.198.8.222:8080",
-    "http://45.174.168.52:3128",
-    "http://165.101.25.186:8080",
-    "http://38.19.238.36:999",
-    "http://102.244.78.61:8082",
-    "http://1.20.178.251:443",
-    "http://167.99.3.26:5997",
-    "http://180.190.25.55:8082",
-    "http://103.124.226.80:3128",
-    "http://219.93.101.62:80",
-    "http://179.253.66.78:3128",
-    "http://118.172.43.253:80",
-    "http://121.101.130.107:8081",
-    "http://209.61.77.50:999",
-    "http://103.170.172.137:8080",
-    "http://27.49.232.48:8095",
-    "http://92.39.129.50:1256",
-    "http://23.95.91.167:80",
-    "http://3.15.232.72:3128",
-    "http://102.0.25.184:8080",
-    "http://151.243.153.157:8118",
-    "http://201.77.108.25:999",
-    "http://103.172.70.177:8090",
-    "http://210.8.69.106:808",
-    "http://160.19.19.127:8080",
-    "http://77.42.95.221:8888",
-    "http://185.82.98.18:8080",
-    "http://121.241.64.115:8080",
-    "http://124.83.126.61:8085",
-    "http://192.147.114.177:8080",
-    "http://38.94.73.14:999",
-    "http://45.198.10.169:9191",
-    "http://160.19.145.101:3127",
-    "http://107.6.73.194:3128",
-    "http://88.247.171.120:8080",
-    "http://157.10.97.119:8080",
-    "http://181.119.84.221:8080",
-    "http://182.52.149.42:443",
-    "http://154.208.58.97:8081",
-    "http://38.80.12.142:999",
-    "http://167.99.3.26:5822",
-    "http://160.19.206.28:8080",
-    "http://206.135.80.94:999",
-    "http://36.92.199.158:8080",
-    "http://103.176.99.46:8080",
-    "http://175.106.15.189:8989",
-    "http://94.183.6.226:9090",
-    "http://149.129.255.179:10443",
-    "http://103.213.131.167:8080",
-    "http://45.198.10.169:9191",
-    "http://160.19.145.101:3127",
-    "http://107.6.73.194:3128",
-    "http://88.247.171.120:8080",
-    "http://157.10.97.119:8080",
-    "http://181.119.84.221:8080",
-    "http://182.52.149.42:443",
-    "http://154.208.58.97:8081",
-    "http://38.80.12.142:999",
-    "http://167.99.3.26:5822",
-    "http://160.19.206.28:8080",
-    "http://206.135.80.94:999",
-    "http://36.92.199.158:8080",
-    "http://103.176.99.46:8080",
-    "http://175.106.15.189:8989",
-    "http://94.183.6.226:9090",
-    "http://149.129.255.179:10443",
-    "http://103.213.131.167:8080",
-    "http://45.198.10.169:9191",
-    "http://160.19.145.101:3127",
-    "http://107.6.73.194:3128",
-    "http://88.247.171.120:8080",
-    "http://157.10.97.119:8080",
-    "http://181.119.84.221:8080",
-    "http://182.52.149.42:443",
-    "http://154.208.58.97:8081",
-    "http://38.80.12.142:999",
-    "http://167.99.3.26:5822",
-    "http://160.19.206.28:8080",
-    "http://206.135.80.94:999",
-    "http://36.92.199.158:8080",
-    "http://103.176.99.46:8080",
-    "http://175.106.15.189:8989",
-    "http://94.183.6.226:9090",
-    "http://149.129.255.179:10443",
-    "http://103.213.131.167:8080",
-    "http://45.198.10.169:9191",
-    "http://160.19.145.101:3127",
-    "http://107.6.73.194:3128",
-    "http://88.247.171.120:8080",
-    "http://157.10.97.119:8080",
-    "http://181.119.84.221:8080",
-    "http://182.52.149.42:443",
-    "http://154.208.58.97:8081",
-    "http://38.80.12.142:999",
-    "http://167.99.3.26:5822",
-    "http://160.19.206.28:8080",
-    "http://206.135.80.94:999",
-    "http://36.92.199.158:8080",
-    "http://103.176.99.46:8080",
-]
-
-
-_proxy_refresh_lock = threading.Lock()
-_last_proxy_refresh = 0.0
-
-
-def refresh_proxies(force: bool = False):
-    """Refresh PROXY_LIST from ProxyScrape; keeps hardcoded list as fallback."""
-    global PROXY_LIST, _last_proxy_refresh
-    now = time.time()
-    if not force and now - _last_proxy_refresh < 600:
-        return
-    if not _proxy_refresh_lock.acquire(blocking=False):
-        return
-    try:
-        if not force and time.time() - _last_proxy_refresh < 600:
-            return
-        _last_proxy_refresh = time.time()
-        r = requests.get(
-            "https://api.proxyscrape.com/v4/free-proxy-list/get"
-            "?request=display_proxies&proxy_format=protocolipport&format=text&protocol=http",
-            timeout=10,
-        )
-        if r.status_code == 200:
-            fresh = []
-            for line in r.text.splitlines():
-                line = line.strip()
-                if line.startswith("http://") and ":" in line and line not in fresh:
-                    fresh.append(line)
-            if len(fresh) >= 10:
-                PROXY_LIST = fresh[:500]
-                logger.info(f"Loaded {len(PROXY_LIST)} fresh proxies")
-    except Exception as e:
-        logger.warning(f"proxy list refresh failed: {e}")
-    finally:
-        _proxy_refresh_lock.release()
-
-
-def get_random_proxy():
-    """Return a random proxy URL from the rotation list."""
-    if PROXY_LIST:
-        return random.choice(PROXY_LIST)
-    return None
+# Proxy rotation is handled by proxy_manager.py; start its 1-minute refresh loop.
+proxy_manager.start()
 
 
 def extract_platform(url: str) -> str:
@@ -434,9 +247,9 @@ async def extract(req: ExtractRequest):
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
 
-    refresh_proxies()
+    proxy_manager.refresh()
     # Race 5 random proxies + direct in parallel; first successful extraction wins
-    candidates = random.sample(PROXY_LIST, min(5, len(PROXY_LIST))) if PROXY_LIST else []
+    candidates = proxy_manager.sample(5)
     candidates.append(None)
 
     info = None
@@ -509,7 +322,7 @@ async def extract(req: ExtractRequest):
     if direct_url:
         encoded_url = quote(direct_url, safe="")
         encoded_ref = quote(BASE_URL, safe="")
-        token = store_proxy(used_proxy)
+        token = proxy_manager.store_proxy(used_proxy)
         proxy_url = f"/api/media?url={encoded_url}&ref={encoded_ref}&px={token}"
     else:
         proxy_url = None
@@ -542,14 +355,14 @@ async def media_proxy(url: str, ref: Optional[str] = None, px: Optional[str] = N
     if ref:
         headers["Referer"] = ref
 
-    refresh_proxies()
+    proxy_manager.refresh()
     # Direct first (fastest); signed CDN links usually don't require the same IP.
     # Then the extraction proxy, then random proxies as a last resort.
     attempts = [None]
-    if px and px in PROXY_STORE and PROXY_STORE[px]:
-        attempts.append(PROXY_STORE[px])
-    if PROXY_LIST:
-        attempts.extend(random.sample(PROXY_LIST, min(3, len(PROXY_LIST))))
+    stored = proxy_manager.get_stored_proxy(px)
+    if stored:
+        attempts.append(stored)
+    attempts.extend(proxy_manager.sample(3))
 
     resp = None
     last_error = None
@@ -609,7 +422,5 @@ if __name__ == "__main__":
     print("=" * 60)
     print(f"Open {BASE_URL} in your browser to see the UI")
     print("=" * 60 + "\n")
-
-    threading.Thread(target=refresh_proxies, kwargs={"force": True}, daemon=True).start()
 
     uvicorn.run(app, host="0.0.0.0", port=SERVER_PORT)
